@@ -8,9 +8,9 @@ import json
 import sqlite3
 
 import numpy as np
-from sentence_transformers import SentenceTransformer
 
 import config
+from embedder import Embedder
 
 
 def normalize(matrix):
@@ -21,9 +21,9 @@ def normalize(matrix):
 
 
 class Retriever:
-    def __init__(self, model=None):
-        # Reuse an already loaded embedding model when one is passed in
-        self.model = model if model is not None else SentenceTransformer(config.EMBED_MODEL_NAME)
+    def __init__(self, embedder=None):
+        # Reuse an already loaded embedder when one is passed in
+        self.embedder = embedder if embedder is not None else Embedder()
 
         conn = sqlite3.connect(str(config.DB_PATH))
         rows = conn.execute(
@@ -48,9 +48,7 @@ class Retriever:
 
     def search(self, query, k=config.TOP_K):
         """Return the k best records as [(source, chunk, score)], best first."""
-        q = self.model.encode(
-            [config.QUERY_PREFIX + query], normalize_embeddings=True, show_progress_bar=False
-        )[0]
+        q = self.embedder.encode_queries([query])[0]
         full_sim = self.full @ q
         question_sim = self.question @ q
 

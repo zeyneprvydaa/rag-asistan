@@ -9,9 +9,8 @@ import json
 import os
 import sqlite3
 
-from sentence_transformers import SentenceTransformer
-
 import config
+from embedder import Embedder
 
 
 def read_records():
@@ -45,16 +44,6 @@ def read_aliases():
     return aliases
 
 
-def encode(model, prefix, texts):
-    """Embed texts with an E5 prefix; vectors are L2-normalized."""
-    if not texts:
-        return []
-    return model.encode(
-        [prefix + t for t in texts],
-        batch_size=16, normalize_embeddings=True, show_progress_bar=False,
-    )
-
-
 def create_tables(cur):
     cur.execute("DROP TABLE IF EXISTS aliases")
     cur.execute("DROP TABLE IF EXISTS documents")
@@ -86,17 +75,20 @@ def main():
         if key not in first_lines:
             print(f"UYARI: takma ad anahtarı hiçbir kayıtla eşleşmedi: {key!r}")
 
-    print(f"Embedding modeli yükleniyor ({config.EMBED_MODEL_NAME})...")
-    model = SentenceTransformer(config.EMBED_MODEL_NAME)
-
-    full_vecs = encode(model, config.PASSAGE_PREFIX, [chunk for _, chunk in records])
-    question_vecs = encode(model, config.QUERY_PREFIX, first_lines)
+    print(f"Foundry Local embedding modeli yükleniyor ({config.EMBED_MODEL_ALIAS})...")
+    embedder = Embedder()
 
     alias_rows = []  # (record index, Turkish question)
     for idx, first_line in enumerate(first_lines):
         for question in aliases.get(first_line, []):
             alias_rows.append((idx, question))
-    alias_vecs = encode(model, config.QUERY_PREFIX, [q for _, q in alias_rows])
+
+    try:
+        full_vecs = embedder.encode_passages([chunk for _, chunk in records])
+        question_vecs = embedder.encode_queries(first_lines)
+        alias_vecs = embedder.encode_queries([q for _, q in alias_rows])
+    finally:
+        embedder.close()
 
     conn = sqlite3.connect(str(config.DB_PATH))
     cur = conn.cursor()
