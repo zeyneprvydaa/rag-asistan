@@ -71,6 +71,7 @@ pip install -r requirements.txt
 Proje Windows'ta `foundry-local-sdk-winml` paketiyle geliştirildi. Başka işletim sistemlerinde Foundry Local belgelerindeki uygun SDK paketi gerekir.
 
 Modeller (embedding ve LLM) ilk çalıştırmada Foundry Local üzerinden indirilir.
+Modeller bir kez indirildikten sonra asistan internet bağlantısı olmadan da çalışır (uçak modunda doğrulandı).
 
 ## Çalıştırma
 
