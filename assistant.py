@@ -5,10 +5,8 @@ Run:  python assistant.py   (type 'q' to quit)
 import re
 from collections import namedtuple
 
-from foundry_local_sdk import Configuration, FoundryLocalManager
-from sentence_transformers import SentenceTransformer
-
-from config import EMBED_MODEL_NAME, LLM_ALIAS, THRESHOLD
+from config import LLM_ALIAS, THRESHOLD, VERIFY_BELOW
+from foundry import load_model
 from retriever import Retriever
 
 # Records scoring more than this below the best one are not given to the LLM
@@ -43,20 +41,20 @@ PRECHECK_PROMPT = (
     "Reply with one word: YES or NO."
 )
 
+# Used for low-scoring matches: the best record must really be about what the user asks
+VERIFY_PROMPT = (
+    "You compare a user's question with an FAQ entry. "
+    "Reply SAME if the entry's A: line gives information that answers the question, even partly. "
+    "Reply DIFFERENT if the entry is about another subject than the question. "
+    "Reply with one word: SAME or DIFFERENT."
+)
+
 # status: "answered", "threshold" (score too low), "precheck" (pre-check said no), "error"
 Response = namedtuple("Response", "top_score reply hits status")
 
 
 def load_llm():
-    # Keep this name: Foundry Local stores its model cache under the app name
-    FoundryLocalManager.initialize(Configuration(app_name="rag_asistan"))
-    manager = FoundryLocalManager.instance
-    manager.download_and_register_eps()
-    model = manager.catalog.get_model(LLM_ALIAS)
-    model.download(lambda p: print(f"\rModel indiriliyor: {p:.1f}%", end=""))
-    print()
-    model.load()
-    return model
+    return load_model(LLM_ALIAS, "Model")
 
 
 def format_chunk(chunk):
@@ -103,15 +101,15 @@ def needs_precheck(question):
     return any(word in q for word in QUANTITY_WORDS)
 
 
-def entry_answers_question(client, question, chunk):
+def entry_answers_question(client, question, chunk, prompt=PRECHECK_PROMPT):
     """Ask the LLM whether the record directly contains what the question asks for."""
     messages = [
-        {"role": "system", "content": PRECHECK_PROMPT},
+        {"role": "system", "content": prompt},
         {"role": "user", "content": f"{format_chunk(chunk)}\n\nUser question: {question}"},
     ]
     out = client.complete_chat(messages).choices[0].message.content
     out = re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip().upper()
-    return not (out.startswith("NO") or out.startswith("HAYIR"))
+    return not out.startswith(("NO", "HAYIR", "DIFFERENT"))
 
 
 def generate_answer(client, question, hits):
@@ -137,18 +135,24 @@ def respond(retriever, client, question):
     hits = [h for h in hits if h[2] >= hits[0][2] - SCORE_MARGIN]
 
     try:
-        if USE_PRECHECK and needs_precheck(question) and not entry_answers_question(client, question, hits[0][1]):
-            return Response(top_score, NO_ANSWER_MSG, hits, "precheck")
+        if USE_PRECHECK:
+            best_chunk = hits[0][1]
+            # Weak match: make sure the record is really about the question (no answers from the model's own knowledge)
+            if top_score < VERIFY_BELOW and not entry_answers_question(client, question, best_chunk, VERIFY_PROMPT):
+                return Response(top_score, NO_ANSWER_MSG, hits, "precheck")
+            # Quantity question: make sure the record contains the number or amount
+            if needs_precheck(question) and not entry_answers_question(client, question, best_chunk):
+                return Response(top_score, NO_ANSWER_MSG, hits, "precheck")
         return Response(top_score, generate_answer(client, question, hits), hits, "answered")
     except Exception as e:  # e.g. the model run was cancelled
         return Response(top_score, f"Cevap üretilemedi ({e})", hits, "error")
 
 
 def main():
-    print("Embedding modeli yükleniyor...")
-    retriever = Retriever(SentenceTransformer(EMBED_MODEL_NAME))
+    print("Foundry Local başlatılıyor (embedding modeli)...")
+    retriever = Retriever()
 
-    print("Foundry Local başlatılıyor...")
+    print("Sohbet modeli yükleniyor...")
     model = load_llm()
     client = model.get_chat_client()
     print("\n✅ Asistan hazır! (Çıkış için 'q')\n")
@@ -177,6 +181,7 @@ def main():
         print()
     finally:
         model.unload()
+        retriever.embedder.close()
         print("Çıkılıyor...")
 
 

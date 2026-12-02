@@ -9,9 +9,7 @@
 """
 import time
 
-from sentence_transformers import SentenceTransformer
-
-from config import EMBED_MODEL_NAME, THRESHOLD
+from config import THRESHOLD
 from retriever import Retriever
 
 # (question, any phrase expected in the first line of the right record)
@@ -81,40 +79,58 @@ def rank_of(results, keys):
 def run_answerable(r, group, title):
     print(f"\n--- {title} ---")
     passed = 0
+    first_rank_scores = []  # scores of questions whose right record is first (used to pick a threshold)
     for q, keys in group:
         t = time.perf_counter()
         results = r.search(q, k=len(r.chunks))
         ms = (time.perf_counter() - t) * 1000
         rank, score = rank_of(results, keys)
         top = results[0][2]
+        if rank == 1:
+            first_rank_scores.append(score)
         ok = rank == 1 and score >= THRESHOLD
         passed += ok
         mark = "✓" if ok else "✗"
         print(f"{mark} {ms:4.0f}ms  beklenen sıra={rank}, skor={score:.3f}, top={top:.3f}  |  {q}")
     print(f"Geçen: {passed}/{len(group)}")
-    return passed, len(group)
+    return passed, len(group), first_rank_scores
 
 
 def run_refusals(r, questions):
     print("\n--- C) Bilgi tabanıyla ilgisiz ve çok genel sorular (reddedilmeli) ---")
     passed = 0
+    tops = []
     for q in questions:
         top = r.search(q, k=1)[0][2]
+        tops.append(top)
         ok = top < THRESHOLD
         passed += ok
         print(f"{'✓' if ok else '✗'} top={top:.3f} (reddedilmeli)  |  {q}")
     print(f"Geçen: {passed}/{len(questions)}")
-    return passed, len(questions)
+    return passed, len(questions), tops
 
 
 def main():
-    r = Retriever(SentenceTransformer(EMBED_MODEL_NAME))
-    a = run_answerable(r, GROUP_A, "A) Bilinen sorular")
-    b = run_answerable(r, GROUP_B, "B) Yeni ifadeler (takma adlarda yok)")
-    c = run_refusals(r, GROUP_C)
+    r = Retriever()
+    try:
+        a = run_answerable(r, GROUP_A, "A) Bilinen sorular")
+        b = run_answerable(r, GROUP_B, "B) Yeni ifadeler (takma adlarda yok)")
+        c = run_refusals(r, GROUP_C)
+    finally:
+        r.embedder.close()
+
     total = a[0] + b[0] + c[0]
     count = a[1] + b[1] + c[1]
     print(f"\nToplam: {total}/{count}  (eşik={THRESHOLD})")
+
+    # Help to choose THRESHOLD: it must sit between the two numbers below
+    lowest_correct = min(a[2] + b[2])
+    highest_refused = max(c[2])
+    print(f"En düşük doğru skor: {lowest_correct:.3f}  |  Reddedilmesi gereken en yüksek skor: {highest_refused:.3f}")
+    if highest_refused < lowest_correct:
+        print(f"Önerilen THRESHOLD: {(highest_refused + lowest_correct) / 2:.2f}")
+    else:
+        print("Uyarı: iki aralık çakışıyor, tek bir eşik hepsini ayıramaz.")
 
 
 if __name__ == "__main__":
